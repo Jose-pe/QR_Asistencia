@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Control de Asistencia</title>
+  <script src="https://unpkg.com/jsqr"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #0f172a;
+      color: white;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      margin: 0;
+      gap: 10px;
+    }
+
+    h1 {
+      margin-bottom: 10px;
+    }
+
+    video, canvas {
+      border-radius: 12px;
+    }
+
+    button {
+      padding: 10px 20px;
+      border: none;
+      border-radius: 8px;
+      background: #22c55e;
+      color: black;
+      font-weight: bold;
+      cursor: pointer;
+      margin: 5px;
+    }
+
+    #status {
+      background: #111827;
+      padding: 15px;
+      border-radius: 10px;
+      width: 90%;
+      max-width: 500px;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <h1>📷 Control de Asistencia</h1>
+
+  <video id="video" width="300" height="200" autoplay></video>
+  <div>
+    <button onclick="startCamera()">Activar Cámara</button>
+    <button onclick="exportExcel()">⬇ Exportar a Excel</button>
+    <button onclick="clearData()">Nueva Reunion</button>
+  </div>
+
+  <canvas id="canvas" hidden></canvas>
+
+  <div id="status">Esperando QR...</div>
+
+  <script>
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const status = document.getElementById('status');
+
+    let lastResult = null;
+    let allResults = JSON.parse(localStorage.getItem('qr_data')) || [];
+    let lastScanTime = 0;
+    const SCAN_DELAY = 5000; // 5 segundos
+
+    async function startCamera() {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      video.srcObject = stream;
+      requestAnimationFrame(scan);
+    }
+
+    function scan() {
+      if (video.readyState === video.HAVE_ENOUGH_DATA) {
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        ctx.drawImage(video, 0, 0);
+
+        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const code = jsQR(imageData.data, canvas.width, canvas.height);
+
+        if (code && Date.now() - lastScanTime > SCAN_DELAY && code.data && code.data.trim() !== "") {
+          let result;
+          try {
+            result = JSON.parse(code.data);
+          } catch {
+            result = { data: code.data };
+          }
+
+          const now = new Date();
+          const fecha = now.toLocaleDateString('es-PE', { timeZone: 'America/Lima' });
+          const hora = now.toLocaleTimeString('es-PE', { timeZone: 'America/Lima', hour12: false });
+
+          const resultWithTime = {
+            ...result,
+            fecha: fecha,
+            hora: hora
+          };
+
+          lastResult = resultWithTime;
+          allResults.push(resultWithTime);
+
+          localStorage.setItem('qr_data', JSON.stringify(allResults));
+
+          status.textContent = "✅ QR leído correctamente";
+
+          lastScanTime = Date.now();
+        } else if (!code) {
+          // Cuando ya no hay QR, vuelve al estado inicial
+          status.textContent = "Esperando QR...";
+        }
+      }
+
+      requestAnimationFrame(scan);
+    }
+
+    function exportExcel() {
+      if (allResults.length === 0) {
+        alert('Primero escanea al menos un QR');
+        return;
+      }
+
+      const worksheet = XLSX.utils.json_to_sheet(allResults);
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, "Datos");
+
+      XLSX.writeFile(workbook, "qr_datos.xlsx");
+    }
+
+    function clearData() {
+      if (!confirm('¿Seguro que quieres borrar todos los datos?')) return;
+
+      allResults = [];
+      localStorage.removeItem('qr_data');
+      status.textContent = '🧹 Datos borrados correctamente';
+    }
+  </script>
+</body>
+</html>
