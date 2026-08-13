@@ -3,9 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Control de Asistencia</title>
-  <script src="https://unpkg.com/jsqr"></script>
-  <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+  <title>QR Asistencia</title>
+
+  <script src="https://unpkg.com/jsqr@1.4.0/dist/jsQR.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
   <style>
     body {
       font-family: Arial, sans-serif;
@@ -19,16 +21,7 @@
       margin: 0;
       gap: 10px;
     }
-
-    h1 {
-      margin-bottom: 10px;
-    }
-
-    video, canvas {
-      border-radius: 12px;
-    }
-
-    button {
+     button {
       padding: 10px 20px;
       border: none;
       border-radius: 8px;
@@ -38,15 +31,33 @@
       cursor: pointer;
       margin: 5px;
     }
-
     #status {
       background: #111827;
       padding: 15px;
       border-radius: 10px;
       width: 90%;
       max-width: 500px;
-      text-align: center;
     }
+
+    #message {
+      font-weight: bold;
+      margin-bottom: 10px;
+      text-align: center;
+      color: #22c55e;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+    }
+
+    th, td {
+      border: 1px solid #374151;
+      padding: 6px;
+    }
+
+    th { background: #1f2937; }
   </style>
 </head>
 <body>
@@ -56,28 +67,45 @@
   <div>
     <button onclick="startCamera()">Activar Cámara</button>
     <button onclick="exportExcel()">⬇ Exportar a Excel</button>
-    <button onclick="clearData()">Nueva Reunion</button>
+    <button onclick="clearData()">🧹 Borrar datos</button>
   </div>
 
   <canvas id="canvas" hidden></canvas>
 
-  <div id="status">Esperando QR...</div>
+  <div id="status">
+    <div id="message">Esperando QR...</div>
+    <div id="tableContainer"></div>
+  </div>
 
   <script>
     const video = document.getElementById('video');
     const canvas = document.getElementById('canvas');
     const ctx = canvas.getContext('2d');
-    const status = document.getElementById('status');
+    const message = document.getElementById('message');
+    const tableContainer = document.getElementById('tableContainer');
 
-    let lastResult = null;
     let allResults = JSON.parse(localStorage.getItem('qr_data')) || [];
+    let scannedSet = new Set(allResults.map(r => r._raw).filter(Boolean));
+
     let lastScanTime = 0;
-    const SCAN_DELAY = 5000; // 5 segundos
+    let lastDetectedCode = null;
+
+    const SCAN_DELAY = 2000;
+    const DISPLAY_TIME = 5000;
 
     async function startCamera() {
       const stream = await navigator.mediaDevices.getUserMedia({ video: true });
       video.srcObject = stream;
       requestAnimationFrame(scan);
+    }
+
+    function renderTable(obj) {
+      const filtered = Object.fromEntries(Object.entries(obj).filter(([k]) => k !== '_raw'));
+      const keys = Object.keys(filtered);
+
+      let html = '<table><tr>' + keys.map(k => `<th>${k}</th>`).join('') + '</tr>';
+      html += '<tr>' + keys.map(k => `<td>${filtered[k]}</td>`).join('') + '</tr></table>';
+      tableContainer.innerHTML = html;
     }
 
     function scan() {
@@ -89,35 +117,65 @@
         const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
         const code = jsQR(imageData.data, canvas.width, canvas.height);
 
-        if (code && Date.now() - lastScanTime > SCAN_DELAY && code.data && code.data.trim() !== "") {
+        if (code && code.data) {
+          const rawData = code.data.trim();
+
+          // evitar leer mismo QR continuamente
+          if (rawData === lastDetectedCode) {
+            requestAnimationFrame(scan);
+            return;
+          }
+
+          lastDetectedCode = rawData;
+
+          if (Date.now() - lastScanTime < SCAN_DELAY) {
+            requestAnimationFrame(scan);
+            return;
+          }
+
+          // duplicado
+          if (scannedSet.has(rawData)) {
+            message.textContent = "⚠️ Este QR ya fue leído";
+            tableContainer.innerHTML = '';
+
+            setTimeout(() => {
+              message.textContent = "Esperando QR...";
+            }, DISPLAY_TIME);
+
+            lastScanTime = Date.now();
+            requestAnimationFrame(scan);
+            return;
+          }
+
           let result;
           try {
-            result = JSON.parse(code.data);
+            result = JSON.parse(rawData);
           } catch {
-            result = { data: code.data };
+            result = { data: rawData };
           }
 
           const now = new Date();
           const fecha = now.toLocaleDateString('es-PE', { timeZone: 'America/Lima' });
           const hora = now.toLocaleTimeString('es-PE', { timeZone: 'America/Lima', hour12: false });
 
-          const resultWithTime = {
-            ...result,
-            fecha: fecha,
-            hora: hora
-          };
+          const resultWithTime = { ...result, fecha, hora, _raw: rawData };
 
-          lastResult = resultWithTime;
           allResults.push(resultWithTime);
-
+          scannedSet.add(rawData);
           localStorage.setItem('qr_data', JSON.stringify(allResults));
 
-          status.textContent = "✅ QR leído correctamente";
+          message.textContent = "✅ QR leído correctamente";
+          renderTable(resultWithTime);
+
+          setTimeout(() => {
+            message.textContent = "Esperando QR...";
+            tableContainer.innerHTML = '';
+          }, DISPLAY_TIME);
 
           lastScanTime = Date.now();
-        } else if (!code) {
-          // Cuando ya no hay QR, vuelve al estado inicial
-          status.textContent = "Esperando QR...";
+        } else {
+          // reset cuando no hay QR
+          lastDetectedCode = null;
         }
       }
 
@@ -125,24 +183,19 @@
     }
 
     function exportExcel() {
-      if (allResults.length === 0) {
-        alert('Primero escanea al menos un QR');
-        return;
-      }
-
-      const worksheet = XLSX.utils.json_to_sheet(allResults);
-      const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, worksheet, "Datos");
-
-      XLSX.writeFile(workbook, "qr_datos.xlsx");
+      const clean = allResults.map(({ _raw, ...rest }) => rest);
+      const ws = XLSX.utils.json_to_sheet(clean);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Datos');
+      XLSX.writeFile(wb, 'qr_datos.xlsx');
     }
 
     function clearData() {
-      if (!confirm('¿Seguro que quieres borrar todos los datos?')) return;
-
       allResults = [];
+      scannedSet.clear();
       localStorage.removeItem('qr_data');
-      status.textContent = '🧹 Datos borrados correctamente';
+      message.textContent = '🧹 Datos borrados';
+      tableContainer.innerHTML = '';
     }
   </script>
 </body>
